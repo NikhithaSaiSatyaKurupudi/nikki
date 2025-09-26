@@ -1,0 +1,144 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>GitHub Helper — Upload & Repo Features</title>
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <style>
+    body { font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; max-width:800px; margin:24px auto; padding:0 16px; }
+    input, textarea, button { width:100%; padding:8px; margin:6px 0; box-sizing:border-box; }
+    .row { display:grid; grid-template-columns:1fr 1fr; gap:12px; }
+    .card { border:1px solid #ddd; padding:12px; border-radius:8px; background:#fafafa; }
+    pre { background:#111; color:#eee; padding:10px; border-radius:6px; overflow:auto; }
+    small { color:#666; }
+  </style>
+</head>
+<body>
+  <h1>GitHub Helper — Upload File & Show Repo Features</h1>
+  <div class="card">
+    <label>GitHub Personal Access Token (PAT)</label>
+    <input id="token" type="password" placeholder="Paste token (repo scope for private repos)" />
+    <small>For demo only. Keep it secret. Best for testing only.</small>
+  </div>
+
+  <div class="row">
+    <div class="card">
+      <h3>Repo Info (show features)</h3>
+      <label>Owner (user/org)</label>
+      <input id="owner" placeholder="e.g. octocat" />
+      <label>Repo name</label>
+      <input id="repo" placeholder="e.g. Hello-World" />
+      <button id="btnInfo">Show Repo Features</button>
+      <div id="infoResult" style="margin-top:10px"></div>
+    </div>
+
+    <div class="card">
+      <h3>Upload a file</h3>
+      <label>File path in repo</label>
+      <input id="path" placeholder="e.g. notes/hello.txt" />
+      <label>File content</label>
+      <textarea id="content" rows="6" placeholder="Type file contents here..."></textarea>
+      <label>Commit message</label>
+      <input id="message" placeholder="e.g. add hello file" />
+      <button id="btnUpload">Upload File to Repo</button>
+      <div id="uploadResult" style="margin-top:10px"></div>
+    </div>
+  </div>
+
+  <h3>Raw response / logs</h3>
+  <pre id="log">Ready.</pre>
+
+<script>
+async function apiFetch(path, method='GET', token='', body=null) {
+  const url = 'https://api.github.com' + path;
+  const headers = {
+    'Accept': 'application/vnd.github+json',
+  };
+  if (token) headers['Authorization'] = 'Bearer ' + token;
+  if (body && !(body instanceof FormData)) headers['Content-Type'] = 'application/json';
+  const res = await fetch(url, {
+    method,
+    headers,
+    body: body ? (body instanceof FormData ? body : JSON.stringify(body)) : undefined
+  });
+  const text = await res.text();
+  let parsed;
+  try { parsed = JSON.parse(text); } catch(e) { parsed = text; }
+  return { status: res.status, ok: res.ok, data: parsed };
+}
+
+function log(msg) {
+  const el = document.getElementById('log');
+  el.textContent = `${new Date().toLocaleTimeString()} — ${msg}\n` + el.textContent;
+}
+
+document.getElementById('btnInfo').addEventListener('click', async () => {
+  const token = document.getElementById('token').value.trim();
+  const owner = document.getElementById('owner').value.trim();
+  const repo = document.getElementById('repo').value.trim();
+  if (!owner || !repo) return alert('Enter owner and repo.');
+  document.getElementById('infoResult').textContent = 'Loading...';
+  log(`Fetching repo ${owner}/${repo}`);
+  const r = await apiFetch(`/repos/${owner}/${repo}`, 'GET', token);
+  if (!r.ok) {
+    document.getElementById('infoResult').textContent = `Error (${r.status}): ${r.data && r.data.message ? r.data.message : JSON.stringify(r.data)}`;
+    log(`Fetch failed: ${JSON.stringify(r.data)}`);
+    return;
+  }
+  const d = r.data;
+  // display key "features"
+  const features = {
+    name: d.full_name,
+    description: d.description,
+    private: d.private,
+    stars: d.stargazers_count,
+    forks: d.forks_count,
+    open_issues: d.open_issues_count,
+    watchers: d.watchers_count,
+    default_branch: d.default_branch,
+    has_wiki: d.has_wiki,
+    has_pages: d.has_pages,
+    archived: d.archived,
+  };
+  document.getElementById('infoResult').innerHTML = '<pre>' + JSON.stringify(features, null, 2) + '</pre>';
+  log(`Repo info fetched for ${owner}/${repo}`);
+});
+
+document.getElementById('btnUpload').addEventListener('click', async () => {
+  const token = document.getElementById('token').value.trim();
+  const owner = document.getElementById('owner').value.trim();
+  const repo = document.getElementById('repo').value.trim();
+  const path = document.getElementById('path').value.trim();
+  const content = document.getElementById('content').value;
+  const message = document.getElementById('message').value || 'Add file via GitHub Helper';
+  if (!token) return alert('Token is required to upload.');
+  if (!owner || !repo || !path) return alert('Owner, repo and path are required.');
+  // Encode file content to base64
+  const b64 = btoa(unescape(encodeURIComponent(content)));
+  // Use PUT /repos/{owner}/{repo}/contents/{path}
+  // We will try to create — if the file exists, GitHub requires the "sha" of the existing file to update.
+  document.getElementById('uploadResult').textContent = 'Uploading...';
+  log(`Uploading ${path} to ${owner}/${repo}`);
+  // First check if file exists to get sha
+  const getExisting = await apiFetch(`/repos/${owner}/${repo}/contents/${encodeURIComponent(path)}`, 'GET', token);
+  let payload = { message, content: b64 };
+  if (getExisting.ok && getExisting.data && getExisting.data.sha) {
+    // update case
+    payload.sha = getExisting.data.sha;
+    log('Existing file found — updating (sha included).');
+  } else {
+    log('No existing file — creating new.');
+  }
+
+  const put = await apiFetch(`/repos/${owner}/${repo}/contents/${encodeURIComponent(path)}`, 'PUT', token, payload);
+  if (put.ok) {
+    document.getElementById('uploadResult').innerHTML = `Success! <a href="${put.data.content.html_url}" target="_blank">Open file on GitHub</a>`;
+    log('Upload succeeded: ' + put.data.content.html_url);
+  } else {
+    document.getElementById('uploadResult').textContent = `Error (${put.status}): ${put.data && put.data.message ? put.data.message : JSON.stringify(put.data)}`;
+    log('Upload failed: ' + JSON.stringify(put.data));
+  }
+});
+</script>
+</body>
+</html>
